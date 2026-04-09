@@ -1,0 +1,27 @@
+site_name: tavern-demo
+site_description: Companion demo for Tavern realtime patterns
+docs_dir: .
+site_dir: ../site
+repo_url: https://github.com/catgoose/tavern-demo
+repo_name: catgoose/tavern-demo
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - content.code.copy
+
+markdown_extensions:
+  - admonition
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.superfences
+  - toc:
+      permalink: true
+
+nav:
+  - Home: index.md
+  - Setup: SETUP.md
+  - Packages:
+      - demo: packages/demo.md
+      - version: packages/version.md

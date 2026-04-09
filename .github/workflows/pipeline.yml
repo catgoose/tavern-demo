@@ -1,0 +1,198 @@
+name: Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 0 * * 0"
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+  issues: write
+
+concurrency:
+  group: pipeline-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: true
+
+      - name: Check formatting
+        run: test -z "$(gofmt -w $(find . -name '*.go' -not -path './vendor/*') && git diff --name-only)"
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...
+
+  js-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Lint JavaScript
+        run: node --check web/assets/public/js/app.js
+
+  e2e-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: true
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Install Playwright browsers
+        run: npx playwright install chromium --with-deps
+
+      - name: Build Go binary
+        run: go build -o tavern-demo .
+
+      - name: Run e2e tests
+        run: npx playwright test --config e2e/playwright.config.ts
+        env:
+          APP_BINARY: tavern-demo
+
+      - name: Upload test report
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 14
+
+  docs:
+    if: github.event_name != 'pull_request'
+    needs: [go-test, js-lint, e2e-test]
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: true
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+
+      - name: Install tools
+        run: |
+          go install github.com/princjef/gomarkdoc/cmd/gomarkdoc@latest
+          pip install mkdocs mkdocs-material pymdown-extensions
+
+      - name: Generate package docs
+        run: scripts/gen_docs.sh
+
+      - name: Build site
+        run: mkdocs build -f docs/mkdocs.yml
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        if: github.ref == 'refs/heads/main'
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  notify-failure:
+    if: ${{ failure() && github.event_name != 'pull_request' }}
+    needs: [go-test, js-lint, e2e-test, docs]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify CI failure
+        run: |
+          TITLE="CI: ${{ github.workflow }} failure"
+          BODY="**Workflow:** \`${{ github.workflow }}\`
+          **Run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          **Branch:** \`${{ github.ref_name }}\`
+          **Commit:** \`${{ github.sha }}\`
+          **Triggered by:** ${{ github.actor }}"
+
+          ISSUE=$(gh issue list \
+            --repo "${{ github.repository }}" \
+            --label "ci" \
+            --state open \
+            --search "in:title $TITLE" \
+            --json number \
+            --jq '.[0].number // empty')
+
+          if [ -z "$ISSUE" ]; then
+            gh issue create \
+              --repo "${{ github.repository }}" \
+              --title "$TITLE" \
+              --label "ci" \
+              --body "$BODY"
+          else
+            gh issue comment "$ISSUE" \
+              --repo "${{ github.repository }}" \
+              --body "$BODY"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  notify-success:
+    if: ${{ success() && github.event_name != 'pull_request' }}
+    needs: [go-test, js-lint, e2e-test, docs]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Close CI issue on success
+        run: |
+          TITLE="CI: ${{ github.workflow }} failure"
+          ISSUE=$(gh issue list \
+            --repo "${{ github.repository }}" \
+            --label "ci" \
+            --state open \
+            --search "in:title $TITLE" \
+            --json number \
+            --jq '.[0].number // empty')
+
+          if [ -n "$ISSUE" ]; then
+            gh issue close "$ISSUE" \
+              --repo "${{ github.repository }}" \
+              --comment "${{ github.workflow }} is green again. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}

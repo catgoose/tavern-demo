@@ -1,0 +1,12 @@
+.DS_Store
+node_modules/
+.venv-docs/
+playwright-report/
+test-results/
+site/
+dist/
+tmp/
+coverage.out
+tavern-demo
+tavern-demo-*.exe
+tavern-demo-*
